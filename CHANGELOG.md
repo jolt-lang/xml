@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `clojure.xml/parse` and `XMLStreamReader.next` throw on input libxml2 can't
+  parse, as the JVM does. They used to return nil, or the elements read before
+  the error, so a broken document looked like an empty one. The ex-info
+  message carries libxml2's message, and its data the `:code` and `:line`.
+
 ## [0.0.6] - 2026-11-09
 
 ### Fixed

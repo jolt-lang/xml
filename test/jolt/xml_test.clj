@@ -77,6 +77,36 @@
   (is (= ["a&b" {:tag :c :attrs nil :content nil}]
          (:content (cx/parse "<a>a&amp;b<c/>  </a>")))))
 
+(defn- parse-error [s]
+  (try (cx/parse s) nil
+       (catch Exception e (ex-message e))))
+
+;; The JVM throws SAXParseException for each of these. jolt used to answer nil
+;; or the elements read before the error.
+(deftest clojure-xml-throws-on-bad-input
+  (is (re-find #"^XML parse error: " (parse-error "{\"a\": 1}")))
+  (is (re-find #"^XML parse error" (parse-error "")))
+  (is (re-find #"^XML parse error: " (parse-error "not xml at all")))
+  (is (re-find #"^XML parse error: " (parse-error "<a><b>")))
+  (is (re-find #"Entity 'bogus'" (parse-error "<a>&bogus;</a>"))))
+
+(deftest parse-error-carries-libxml2-code-and-line
+  (let [data (try (cx/parse "<a>\n<b>\n") nil
+                  (catch Exception e (ex-data e)))]
+    (is (integer? (:code data)))
+    (is (integer? (:line data)))))
+
+;; libxml2 keeps the last error until reset, so a good document after a bad one
+;; must still parse.
+(deftest good-parse-after-bad-parse
+  (parse-error "<a><b>")
+  (is (= {:tag :a :attrs nil :content ["ok"]} (cx/parse "<a>ok</a>"))))
+
+(deftest stream-reader-next-throws-on-bad-input
+  (let [rdr (.createXMLStreamReader (XMLInputFactory/newInstance) (StringReader. "<a><b>"))]
+    (is (thrown? Exception (dotimes [_ 10] (.next rdr))))
+    (is (false? (.hasNext rdr)))))
+
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'jolt.xml-test)]
     (when (pos? (+ fail error)) (System/exit 1))))

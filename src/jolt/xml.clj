@@ -30,6 +30,13 @@
 (ffi/defcfn xml-move-to-element   "xmlTextReaderMoveToElement" [:pointer] :int)
 (ffi/defcfn xml-attr-ns           "xmlTextReaderConstNamespaceUri" [:pointer] :string)
 (ffi/defcfn xml-free-reader       "xmlFreeTextReader"        [:pointer] :void)
+(ffi/defcfn xml-last-error        "xmlGetLastError"          [] :pointer)
+(ffi/defcfn xml-reset-last-error  "xmlResetLastError"        [] :void)
+
+;; The head of libxml2's struct _xmlError, enough to reach the message.
+(def ^:private xml-error-layout
+  (ffi/layout [:struct [[:domain :int] [:code :int] [:message :pointer]
+                        [:level :int] [:file :pointer] [:line :int]]]))
 
 ;; --- javax.xml.stream.XMLStreamConstants event values -----------------------
 (def START-ELEMENT 1)
@@ -69,6 +76,22 @@
     (ffi/free (tget rdr :buf))
     (tput! rdr :done true)))
 
+;; xmlTextReaderRead answered -1. Throw as the JVM's parser does instead of
+;; ending the document. The error is per-thread and kept until reset, which
+;; make-reader does, so a NULL here means libxml2 recorded nothing.
+(defn- parse-error! [rdr]
+  (let [e   (xml-last-error)
+        err (when-not (ffi/null? e)
+              {:code    (ffi/read-field e xml-error-layout [:code])
+               :line    (ffi/read-field e xml-error-layout [:line])
+               :message (some-> (ffi/read-field e xml-error-layout [:message])
+                                ffi/ptr->string
+                                str/trim)})]
+    (free-reader! rdr)
+    (throw (ex-info (str "XML parse error"
+                         (when-let [m (:message err)] (str ": " m)))
+                    (select-keys err [:code :line])))))
+
 ;; Build an XMLStreamReader over an XML string. libxml2 references (does not copy)
 ;; the buffer, so it's kept alive in the reader and freed at end-of-document.
 (defn- make-reader [^String s]
@@ -76,6 +99,7 @@
         n     (alength bytes)
         buf   (ffi/alloc (max 1 n))]
     (ffi/write-array buf bytes)
+    (xml-reset-last-error)
     (let [reader (xml-reader-for-memory buf n "" "UTF-8" 0)]
       (when (ffi/null? reader)
         (ffi/free buf)
@@ -118,8 +142,10 @@
                 :else
                 (let [reader (tget self :reader)
                       r (xml-reader-read reader)]
-                  (if (<= r 0)
-                    (do (free-reader! self) END-DOCUMENT)
+                  (cond
+                    (neg? r) (parse-error! self)
+                    (zero? r) (do (free-reader! self) END-DOCUMENT)
+                    :else
                     (let [t (xml-node-type reader)]
                       (when (and (= (long t) 1) (= 1 (xml-is-empty reader)))
                         (tput! self :pending-end true))
